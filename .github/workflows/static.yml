@@ -1,0 +1,70 @@
+name: Publish WMG portfolio on GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Build independent public portfolio
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, re, pathlib, urllib.request, urllib.error
+          root = pathlib.Path('_site')
+          root.mkdir()
+          origin = 'https://workmadeglobal.mrshoaib.workers.dev/'
+          def load(path, allow404=False):
+              req = urllib.request.Request(origin + path, headers={'User-Agent':'WMG portfolio static build'})
+              try:
+                  with urllib.request.urlopen(req, timeout=40) as res:
+                      return res.read()
+              except urllib.error.HTTPError as exc:
+                  if allow404 and exc.code == 404:
+                      return exc.read()
+                  raise
+          pages = {name: load(path, name == '404.html').decode('utf-8') for name,path in [('index.html',''),('talk.html','talk.html'),('privacy.html','privacy.html'),('404.html','404.html')]}
+          if '<meta http-equiv="refresh"' in pages['index.html'].lower() or 'Better data.' not in pages['index.html']:
+              raise RuntimeError('Expected live portfolio HTML')
+          for name in ['style.css','app.js','talk.js','enquiry.js']:
+              match = re.search(re.escape(name) + r'\?v=[\w-]+', '\n'.join(pages.values()))
+              data = load(match.group(0) if match else name)
+              if name == 'enquiry.js':
+                  old = b"fetch('/api/enquiry'"
+                  if old not in data:
+                      raise RuntimeError('Expected enquiry endpoint missing')
+                  data = data.replace(old, b"fetch('https://workmadeglobal.mrshoaib.workers.dev/api/enquiry'")
+              version = hashlib.sha256(data).hexdigest()[:12]
+              (root/name).write_bytes(data)
+              for page in pages:
+                  pages[page] = re.sub(re.escape(name) + r'(?:\?v=[\w-]+)?', name+'?v='+version, pages[page])
+          for name, body in pages.items():
+              (root/name).write_text(body, encoding='utf-8')
+          for name in ['favicon.svg','social-preview.png']:
+              (root/name).write_bytes(load(name))
+          (root/'.nojekyll').touch()
+          print('Portfolio frontend built; enquiry endpoint remains on the existing Worker.')
+          PY
+      - name: Upload independent frontend
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
